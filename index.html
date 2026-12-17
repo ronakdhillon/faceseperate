@@ -279,13 +279,13 @@
             </svg>
             Browse Image
           </button>
-          <div class="mt-6 flex flex-wrap items-center justify-center gap-2 sm:gap-3 font-mono text-[11px] text-slate-500">
+
+          <div class="mt-6 flex flex-wrap items-center justify-center gap-3 font-mono text-[11px] text-slate-500">
             <span class="px-2.5 py-1 rounded bg-slate-100 border border-slate-200">JPG</span>
             <span class="px-2.5 py-1 rounded bg-slate-100 border border-slate-200">JPEG</span>
             <span class="px-2.5 py-1 rounded bg-slate-100 border border-slate-200">PNG</span>
             <span class="px-2.5 py-1 rounded bg-slate-100 border border-slate-200">WEBP</span>
             <span class="px-2.5 py-1 rounded bg-cyan-50 border border-cyan-200 text-cyan-800">MAX 25 MB</span>
-            <span id="deviceProfileBadge" class="px-2.5 py-1 rounded bg-emerald-50 border border-emerald-200 text-emerald-800">PROFILE: AUTO</span>
           </div>
         </div>
       </div>
@@ -367,7 +367,7 @@
 
         <!-- Results Gallery Controls & Grid -->
         <div id="galleryContainer" class="hidden space-y-4">
-          <div class="glass-card rounded-xl p-3 sm:p-4 flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center justify-between gap-3">
+          <div class="glass-card rounded-xl p-3 sm:p-4 flex flex-wrap items-center justify-between gap-3">
             <div class="flex flex-wrap items-center gap-2">
               <button onclick="toggleSelectAll()" id="selectAllBtn" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white border border-slate-300 hover:bg-slate-50 text-slate-700">
                 Select All
@@ -604,30 +604,6 @@
     let totalDetectedCount = 0;
     let globalMode = 'original';
     let editingPortraitId = null;
-    let activeObjectUrl = null;
-
-    function getDeviceProfile() {
-      const cores = navigator.hardwareConcurrency || 4;
-      const mem = navigator.deviceMemory || 4;
-      const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '') || window.innerWidth < 768;
-      if (mem <= 2 || cores <= 2) {
-        return { tier: 'LOW-MEMORY', isMobile, maxTiles: 4, yieldMs: 25 };
-      }
-      if (isMobile || mem <= 4 || cores <= 4) {
-        return { tier: 'MID-RANGE', isMobile, maxTiles: 6, yieldMs: 12 };
-      }
-      return { tier: 'HIGH-PERFORMANCE', isMobile, maxTiles: 9, yieldMs: 4 };
-    }
-
-    function releaseCanvas(canvas) {
-      if (!canvas) return;
-      try {
-        const ctx = canvas.getContext('2d');
-        if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
-        canvas.width = 0;
-        canvas.height = 0;
-      } catch (_) {}
-    }
 
     // ----- DOM REFS -----
     const heroSection = document.getElementById('heroSection');
@@ -1175,67 +1151,49 @@
     async function detectFacesMultiScale(img) {
       const imgW = img.naturalWidth;
       const imgH = img.naturalHeight;
-      const profile = getDeviceProfile();
-      const badge = document.getElementById('deviceProfileBadge');
-      if (badge) badge.textContent = `PROFILE: ${profile.tier}`;
-
       let allDetections = [];
 
       // 1. Full-image detection pass (mapped directly to naturalWidth x naturalHeight)
       const fullPass = await detectOnCanvasOrImage(img);
       allDetections.push(...fullPass);
-      await sleep(profile.yieldMs);
 
-      // 2. Multi-scale overlapping tiled detection for small/distant faces in group photos
-      if (imgW >= 720 || imgH >= 600) {
-        const cols = imgW >= 1400 ? 3 : 2;
-        const rows = imgH >= 1100 ? 3 : 2;
-        const overlapRatio = 0.25;
-        const stepX = imgW / cols;
-        const stepY = imgH / rows;
-        const tileW = Math.min(imgW, Math.round(stepX * (1 + overlapRatio)));
-        const tileH = Math.min(imgH, Math.round(stepY * (1 + overlapRatio)));
-
-        const offsets = [];
-        for (let r = 0; r < rows; r++) {
-          for (let c = 0; c < cols; c++) {
-            const x = Math.max(0, Math.min(imgW - tileW, Math.round(c * stepX - tileW * overlapRatio * 0.25)));
-            const y = Math.max(0, Math.min(imgH - tileH, Math.round(r * stepY - tileH * overlapRatio * 0.25)));
-            offsets.push({ x, y });
-          }
-        }
+      // 2. Overlapping 2x2 tiled pass for high-res/wide group photos to catch small/background faces
+      if (imgW >= 900 || imgH >= 700) {
+        const overlap = 0.25;
+        const tileW = Math.round(imgW * (0.5 + overlap / 2));
+        const tileH = Math.round(imgH * (0.5 + overlap / 2));
+        const offsets = [
+          { x: 0, y: 0 },
+          { x: imgW - tileW, y: 0 },
+          { x: 0, y: imgH - tileH },
+          { x: imgW - tileW, y: imgH - tileH }
+        ];
 
         const tileCanvas = document.createElement('canvas');
         tileCanvas.width = tileW;
         tileCanvas.height = tileH;
-        const tCtx = tileCanvas.getContext('2d', { willReadFrequently: false });
+        const tCtx = tileCanvas.getContext('2d');
 
-        try {
-          for (const off of offsets.slice(0, profile.maxTiles)) {
-            tCtx.clearRect(0, 0, tileW, tileH);
-            tCtx.drawImage(img, off.x, off.y, tileW, tileH, 0, 0, tileW, tileH);
-            const tileDets = await detectOnCanvasOrImage(tileCanvas);
-            // Convert tile coordinates back to ORIGINAL image coordinates
-            tileDets.forEach(d => {
-              allDetections.push({
-                boundingBox: {
-                  originX: d.boundingBox.originX + off.x,
-                  originY: d.boundingBox.originY + off.y,
-                  width: d.boundingBox.width,
-                  height: d.boundingBox.height
-                },
-                categories: d.categories
-              });
+        for (const off of offsets) {
+          tCtx.clearRect(0, 0, tileW, tileH);
+          tCtx.drawImage(img, off.x, off.y, tileW, tileH, 0, 0, tileW, tileH);
+          const tileDets = await detectOnCanvasOrImage(tileCanvas);
+          // Convert tile coordinates back to ORIGINAL image coordinates
+          tileDets.forEach(d => {
+            allDetections.push({
+              boundingBox: {
+                originX: d.boundingBox.originX + off.x,
+                originY: d.boundingBox.originY + off.y,
+                width: d.boundingBox.width,
+                height: d.boundingBox.height
+              },
+              categories: d.categories
             });
-            // Yield to main thread so mobile UI stays responsive and GC can reclaim buffers
-            await sleep(profile.yieldMs);
-          }
-        } finally {
-          releaseCanvas(tileCanvas);
+          });
         }
       }
 
-      // 3. Reject anomalous group-spanning boxes if individual faces exist
+      // 3. Reject anomalous group-spanning boxes if smaller individual faces exist
       const validSized = allDetections.filter(d => {
         const areaRatio = (d.boundingBox.width * d.boundingBox.height) / (imgW * imgH);
         const wRatio = d.boundingBox.width / imgW;
@@ -1452,31 +1410,23 @@
       }
 
       sourceFileName = file.name.replace(/\.[^/.]+$/, '');
-      if (activeObjectUrl) {
-        URL.revokeObjectURL(activeObjectUrl);
-        activeObjectUrl = null;
-      }
-      const objUrl = URL.createObjectURL(file);
-      activeObjectUrl = objUrl;
-
-      const img = new Image();
-      img.crossOrigin = 'anonymous';
-      img.onload = async () => {
-        if (!img.naturalWidth || !img.naturalHeight) {
-          URL.revokeObjectURL(objUrl);
-          if (activeObjectUrl === objUrl) activeObjectUrl = null;
-          showToast('Image decoded with zero dimensions. Please try another file.', 'error');
-          return;
-        }
-        sourceImage = img;
-        await runPipeline(file);
+      const reader = new FileReader();
+      reader.onload = async (e) => {
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.onload = async () => {
+          if (!img.naturalWidth || !img.naturalHeight) {
+            showToast('Image decoded with zero dimensions. Please try another file.', 'error');
+            return;
+          }
+          sourceImage = img;
+          await runPipeline(file);
+        };
+        img.onerror = () => showToast('Could not decode the selected image file.', 'error');
+        img.src = e.target.result;
       };
-      img.onerror = () => {
-        URL.revokeObjectURL(objUrl);
-        if (activeObjectUrl === objUrl) activeObjectUrl = null;
-        showToast('Could not decode the selected image file.', 'error');
-      };
-      img.src = objUrl;
+      reader.onerror = () => showToast('FileReader failed to read the selected file.', 'error');
+      reader.readAsDataURL(file);
     }
 
     async function runPipeline(file) {
@@ -1677,11 +1627,6 @@
       portraits = [];
       excludedDetections = [];
       totalDetectedCount = 0;
-      releaseCanvas(previewCanvas);
-      if (activeObjectUrl) {
-        URL.revokeObjectURL(activeObjectUrl);
-        activeObjectUrl = null;
-      }
       fileInput.value = '';
       heroSection.classList.remove('hidden');
       uploadCard.classList.remove('hidden');
@@ -1980,9 +1925,6 @@
     });
 
     // ----- START -----
-    const initialProfile = getDeviceProfile();
-    const initialBadge = document.getElementById('deviceProfileBadge');
-    if (initialBadge) initialBadge.textContent = `PROFILE: ${initialProfile.tier}`;
     initFaceDetector();
     initOnnxEngine(false);
   </script>
