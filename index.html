@@ -1,0 +1,1932 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VISION X — AI Face Extractor</title>
+
+  <!-- Google Fonts: Inter, Space Grotesk, JetBrains Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
+
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'sans-serif'],
+            display: ['Space Grotesk', 'Inter', 'sans-serif'],
+            mono: ['JetBrains Mono', 'monospace'],
+          },
+          colors: {
+            lab: {
+              bg: '#E8ECEF',
+              surface: '#F4F6F8',
+              border: '#CBD5E1',
+              charcoal: '#0F172A',
+              slate: '#475569',
+              green: '#00C853',
+              emerald: '#10B981',
+              neon: '#00E676',
+              cyan: '#0891B2',
+            }
+          }
+        }
+      }
+    };
+  </script>
+
+  <!-- JSZip for real client-side ZIP generation -->
+  <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+
+  <!-- @vladmandic/face-api UMD (iframe-safe, no WASM CORS errors) -->
+  <script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api/dist/face-api.js"></script>
+
+  <!-- ONNX Runtime Web (WebGPU + WASM CPU fallback for 100% local AI super-resolution) -->
+  <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.19.2/dist/ort.min.js"></script>
+
+  <style>
+    :root {
+      --bg-main: #E8ECEF;
+      --surface-glass: rgba(244, 246, 248, 0.88);
+      --border-subtle: #CBD5E1;
+      --accent-green: #00C853;
+      --accent-neon: #00E676;
+      --accent-cyan: #0891B2;
+      --text-main: #0F172A;
+      --text-muted: #475569;
+    }
+
+    body {
+      background-color: var(--bg-main);
+      color: var(--text-main);
+      font-family: 'Inter', sans-serif;
+      background-image:
+        linear-gradient(to right, rgba(15, 23, 42, 0.04) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(15, 23, 42, 0.04) 1px, transparent 1px);
+      background-size: 32px 32px;
+      min-height: 100vh;
+    }
+
+    .glass-card {
+      background: var(--surface-glass);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border: 1px solid var(--border-subtle);
+      box-shadow: 0 4px 20px rgba(15, 23, 42, 0.05);
+    }
+
+    /* Animated scanning line overlay */
+    @keyframes scanline {
+      0% { top: 0%; opacity: 0.9; }
+      50% { opacity: 1; }
+      100% { top: calc(100% - 3px); opacity: 0.9; }
+    }
+
+    .scan-line {
+      position: absolute;
+      left: 0;
+      right: 0;
+      height: 3px;
+      background: linear-gradient(90deg, transparent, #00E676, #00C853, #0891B2, transparent);
+      box-shadow: 0 0 14px rgba(0, 230, 118, 0.85), 0 0 4px rgba(0, 200, 83, 0.9);
+      animation: scanline 2.2s linear infinite;
+      pointer-events: none;
+      z-index: 20;
+    }
+
+    /* Subtle hover scan on dropzone */
+    .dropzone:hover .drop-scan {
+      opacity: 1;
+      animation: scanline 2.8s linear infinite;
+    }
+    .drop-scan {
+      position: absolute;
+      left: 0;
+      right: 0;
+      height: 2px;
+      background: linear-gradient(90deg, transparent, rgba(0, 200, 83, 0.7), transparent);
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    /* Corner brackets */
+    .corner-bracket {
+      position: absolute;
+      width: 18px;
+      height: 18px;
+      border-color: #00C853;
+      pointer-events: none;
+      transition: all 0.25s ease;
+    }
+    .cb-tl { top: 10px; left: 10px; border-top: 2px solid; border-left: 2px solid; }
+    .cb-tr { top: 10px; right: 10px; border-top: 2px solid; border-right: 2px solid; }
+    .cb-bl { bottom: 10px; left: 10px; border-bottom: 2px solid; border-left: 2px solid; }
+    .cb-br { bottom: 10px; right: 10px; border-bottom: 2px solid; border-right: 2px solid; }
+
+    .dropzone:hover .corner-bracket,
+    .dropzone.drag-active .corner-bracket {
+      width: 26px;
+      height: 26px;
+      border-color: #00E676;
+    }
+
+    /* Pulsing indicator */
+    @keyframes pulseDot {
+      0%, 100% { transform: scale(1); opacity: 1; }
+      50% { transform: scale(1.25); opacity: 0.75; }
+    }
+    .pulse-dot {
+      animation: pulseDot 1.8s ease-in-out infinite;
+    }
+
+    /* Custom range slider */
+    input[type="range"] {
+      -webkit-appearance: none;
+      appearance: none;
+      background: #CBD5E1;
+      height: 5px;
+      border-radius: 999px;
+      outline: none;
+    }
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: #00C853;
+      border: 2px solid #FFFFFF;
+      box-shadow: 0 1px 4px rgba(15, 23, 42, 0.25);
+      cursor: pointer;
+    }
+
+    /* Scrollbar */
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-track { background: #E8ECEF; }
+    ::-webkit-scrollbar-thumb { background: #94A3B8; border-radius: 4px; }
+    ::-webkit-scrollbar-thumb:hover { background: #64748B; }
+  </style>
+</head>
+<body class="text-slate-900 antialiased flex flex-col">
+
+  <!-- ==================== HEADER ==================== -->
+  <header class="sticky top-0 z-40 glass-card border-b border-slate-300/80">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
+      <!-- Logo -->
+      <div class="flex items-center gap-3 cursor-pointer" onclick="switchTab('home')">
+        <div class="w-10 h-10 rounded-lg bg-slate-900 flex items-center justify-center shadow-sm border border-slate-700 relative overflow-hidden">
+          <svg class="w-6 h-6 text-[#00E676]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 7V5a2 2 0 0 1 2-2h2" />
+            <path d="M17 3h2a2 2 0 0 1 2 2v2" />
+            <path d="M21 17v2a2 2 0 0 1-2 2h-2" />
+            <path d="M7 21H5a2 2 0 0 1-2-2v-2" />
+            <circle cx="12" cy="12" r="3.2" />
+            <path d="M12 6v2M12 16v2M6 12h2M16 12h2" />
+          </svg>
+        </div>
+        <div>
+          <div class="flex items-center gap-2">
+            <span class="font-display font-bold text-lg tracking-tight text-slate-900 leading-none">VISION X</span>
+            <span class="hidden sm:inline-block px-1.5 py-0.5 text-[10px] font-mono font-semibold bg-emerald-100 text-emerald-800 border border-emerald-300 rounded">v2.4</span>
+          </div>
+          <p class="font-mono text-[10px] tracking-[0.14em] text-slate-500 mt-0.5 uppercase">AI Face Extraction System</p>
+        </div>
+      </div>
+
+      <!-- Nav Links -->
+      <nav class="hidden md:flex items-center gap-1 bg-slate-200/70 p-1 rounded-lg border border-slate-300/70">
+        <button data-tab="home" onclick="switchTab('home')" class="nav-btn px-3.5 py-1.5 rounded-md text-xs font-semibold transition-all bg-white text-slate-900 shadow-sm">
+          Extractor Workspace
+        </button>
+        <button data-tab="how" onclick="switchTab('how')" class="nav-btn px-3.5 py-1.5 rounded-md text-xs font-semibold transition-all text-slate-600 hover:text-slate-900">
+          How It Works
+        </button>
+        <button data-tab="about" onclick="switchTab('about')" class="nav-btn px-3.5 py-1.5 rounded-md text-xs font-semibold transition-all text-slate-600 hover:text-slate-900">
+          About &amp; Privacy
+        </button>
+      </nav>
+
+      <!-- Live System Status -->
+      <div class="flex items-center gap-2.5">
+        <div id="systemStatusBadge" class="flex items-center gap-2 px-3 py-1.5 rounded-full bg-white/90 border border-slate-300 shadow-xs">
+          <span id="statusDot" class="w-2 h-2 rounded-full bg-amber-500 pulse-dot"></span>
+          <span id="statusText" class="font-mono text-[11px] font-semibold tracking-wider text-slate-700 uppercase">LOADING MODEL...</span>
+          <button id="retryEngineBtn" onclick="initFaceDetector()" class="hidden ml-1 px-2 py-0.5 rounded bg-rose-600 hover:bg-rose-700 text-white font-mono text-[10px] font-bold transition-colors">
+            RETRY
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Mobile Nav -->
+    <div class="flex md:hidden border-t border-slate-200 px-4 py-2 gap-2 justify-center bg-slate-100/80">
+      <button data-tab="home" onclick="switchTab('home')" class="nav-btn px-3 py-1 rounded text-xs font-semibold bg-white text-slate-900 shadow-xs">Workspace</button>
+      <button data-tab="how" onclick="switchTab('how')" class="nav-btn px-3 py-1 rounded text-xs font-semibold text-slate-600">How It Works</button>
+      <button data-tab="about" onclick="switchTab('about')" class="nav-btn px-3 py-1 rounded text-xs font-semibold text-slate-600">Privacy</button>
+    </div>
+  </header>
+
+  <!-- ==================== MAIN CONTENT ==================== -->
+  <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8">
+
+    <!-- ========== TAB 1: EXTRACTOR WORKSPACE ========== -->
+    <section id="tab-home" class="space-y-6">
+
+      <!-- Hero Banner (shown prominently before upload) -->
+      <div id="heroSection" class="text-center max-w-3xl mx-auto pt-2 pb-4">
+        <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-cyan-50 border border-cyan-200 text-cyan-800 font-mono text-[11px] font-medium mb-4">
+          <span class="w-1.5 h-1.5 rounded-full bg-cyan-600"></span>
+          100% CLIENT-SIDE COMPUTER VISION &bull; ZERO SERVER UPLOADS
+        </div>
+        <h1 class="font-display text-3xl sm:text-4xl lg:text-5xl font-bold tracking-tight text-slate-900 leading-tight">
+          Transform Group Photos Into Individual Portraits.
+        </h1>
+        <p class="mt-3 text-slate-600 text-sm sm:text-base max-w-2xl mx-auto leading-relaxed">
+          Upload a group photograph. Let our AI detect every visible face, extract individual portraits with complete head preservation, and prepare them for download.
+        </p>
+      </div>
+
+      <!-- Upload Zone -->
+      <div id="uploadCard" class="glass-card rounded-2xl p-4 sm:p-6 max-w-4xl mx-auto">
+        <div id="dropzone" class="dropzone relative rounded-xl border-2 border-dashed border-slate-300 hover:border-emerald-500 bg-white/70 transition-all p-8 sm:p-12 text-center cursor-pointer overflow-hidden">
+          <div class="corner-bracket cb-tl"></div>
+          <div class="corner-bracket cb-tr"></div>
+          <div class="corner-bracket cb-bl"></div>
+          <div class="corner-bracket cb-br"></div>
+          <div class="drop-scan"></div>
+
+          <input id="fileInput" type="file" accept="image/jpeg,image/jpg,image/png,image/webp" class="hidden" />
+
+          <div class="w-14 h-14 mx-auto rounded-xl bg-slate-100 border border-slate-300 flex items-center justify-center mb-4">
+            <svg class="w-7 h-7 text-emerald-600" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              <polyline points="17 8 12 3 7 8" />
+              <line x1="12" y1="3" x2="12" y2="15" />
+            </svg>
+          </div>
+          <h2 class="font-display text-lg font-semibold text-slate-900">Drop your group photograph here</h2>
+          <p class="text-sm text-slate-500 mt-1 mb-5">or browse from your device to begin local AI face extraction</p>
+
+          <button type="button" id="browseBtn" class="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold shadow-sm transition-colors">
+            <svg class="w-4 h-4 text-[#00E676]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
+              <circle cx="8.5" cy="8.5" r="1.5"></circle>
+              <polyline points="21 15 16 10 5 21"></polyline>
+            </svg>
+            Browse Image
+          </button>
+
+          <div class="mt-6 flex flex-wrap items-center justify-center gap-3 font-mono text-[11px] text-slate-500">
+            <span class="px-2.5 py-1 rounded bg-slate-100 border border-slate-200">JPG</span>
+            <span class="px-2.5 py-1 rounded bg-slate-100 border border-slate-200">JPEG</span>
+            <span class="px-2.5 py-1 rounded bg-slate-100 border border-slate-200">PNG</span>
+            <span class="px-2.5 py-1 rounded bg-slate-100 border border-slate-200">WEBP</span>
+            <span class="px-2.5 py-1 rounded bg-cyan-50 border border-cyan-200 text-cyan-800">MAX 25 MB</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 7-Stage Processing Pipeline -->
+      <div id="pipelineCard" class="hidden glass-card rounded-2xl p-4 sm:p-5">
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <div class="flex items-center gap-2">
+            <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
+            <span class="font-mono text-xs font-semibold uppercase tracking-wider text-slate-800" id="pipelineStageLabel">INITIALIZING PIPELINE</span>
+          </div>
+          <span class="font-mono text-xs font-semibold text-emerald-700" id="pipelinePercent">0%</span>
+        </div>
+        <div class="w-full h-2 bg-slate-200 rounded-full overflow-hidden mb-4">
+          <div id="pipelineProgressBar" class="h-full bg-gradient-to-r from-emerald-500 to-cyan-600 transition-all duration-300" style="width: 0%"></div>
+        </div>
+        <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2" id="stageSteps">
+          <!-- Populated dynamically -->
+        </div>
+      </div>
+
+      <!-- Detection Workspace (Image Preview + Overlay Canvas) -->
+      <div id="workspaceSection" class="hidden space-y-6">
+        <div class="glass-card rounded-2xl overflow-hidden">
+          <div class="px-4 sm:px-6 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 bg-white/60">
+            <div class="flex items-center gap-3">
+              <span class="font-mono text-xs font-bold uppercase tracking-wider text-slate-800">SOURCE SCAN PREVIEW</span>
+              <span id="sourceMeta" class="font-mono text-[11px] px-2 py-0.5 rounded bg-slate-200/80 text-slate-700">—</span>
+            </div>
+            <div class="flex items-center gap-2">
+              <button onclick="triggerUploadAnother()" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 transition-colors">
+                Upload Another
+              </button>
+              <button onclick="resetWorkspace()" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-rose-50 border border-rose-200 hover:bg-rose-100 text-rose-700 transition-colors">
+                Remove / Reset
+              </button>
+            </div>
+          </div>
+
+          <div class="p-4 sm:p-6 bg-slate-900/5 flex items-center justify-center">
+            <div class="relative inline-block max-w-full rounded-xl overflow-hidden border border-slate-300 shadow-sm bg-slate-900/10">
+              <canvas id="previewCanvas" class="block max-w-full max-h-[60vh] w-auto h-auto"></canvas>
+              <div id="scanLineOverlay" class="hidden scan-line"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Stats Strip -->
+        <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-4">
+          <div class="glass-card rounded-xl p-4">
+            <p class="font-mono text-[11px] uppercase tracking-wider text-slate-500">Total Detected</p>
+            <p id="statDetected" class="font-display text-2xl font-bold text-slate-900 mt-1">0</p>
+          </div>
+          <div class="glass-card rounded-xl p-4">
+            <p class="font-mono text-[11px] uppercase tracking-wider text-emerald-700">Accepted (&ge;75%)</p>
+            <p id="statAccepted" class="font-display text-2xl font-bold text-emerald-600 mt-1">0</p>
+          </div>
+          <div class="glass-card rounded-xl p-4">
+            <p class="font-mono text-[11px] uppercase tracking-wider text-rose-700">Excluded (&lt;75%)</p>
+            <p id="statExcluded" class="font-display text-2xl font-bold text-rose-600 mt-1">0</p>
+          </div>
+          <div class="glass-card rounded-xl p-4">
+            <p class="font-mono text-[11px] uppercase tracking-wider text-slate-500">Extracted</p>
+            <p id="statExtracted" class="font-display text-2xl font-bold text-cyan-700 mt-1">0</p>
+          </div>
+          <div class="glass-card rounded-xl p-4 col-span-2 sm:col-span-1">
+            <p class="font-mono text-[11px] uppercase tracking-wider text-slate-500">Resolution</p>
+            <p id="statResolution" class="font-mono text-base font-bold text-slate-800 mt-2">—</p>
+          </div>
+        </div>
+
+        <!-- No Faces Alert -->
+        <div id="noFacesBanner" class="hidden glass-card rounded-xl p-6 border-amber-300 bg-amber-50/90 text-center">
+          <p class="font-display font-bold text-amber-900 text-lg">No Faces Detected</p>
+          <p class="text-sm text-amber-800 mt-1 max-w-lg mx-auto">
+            The local MediaPipe BlazeFace detector could not locate any visible faces in this image. Try a clearer photo with better lighting or closer faces.
+          </p>
+        </div>
+
+        <!-- Results Gallery Controls & Grid -->
+        <div id="galleryContainer" class="hidden space-y-4">
+          <div class="glass-card rounded-xl p-3 sm:p-4 flex flex-wrap items-center justify-between gap-3">
+            <div class="flex flex-wrap items-center gap-2">
+              <button onclick="toggleSelectAll()" id="selectAllBtn" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white border border-slate-300 hover:bg-slate-50 text-slate-700">
+                Select All
+              </button>
+              <div class="inline-flex rounded-lg bg-slate-200/80 p-0.5 border border-slate-300">
+                <button id="modeOriginalBtn" onclick="setGlobalMode('original')" class="px-3 py-1 rounded-md text-xs font-semibold bg-white text-slate-900 shadow-xs transition-all">
+                  Original
+                </button>
+                <button id="modeEnhancedBtn" onclick="setGlobalMode('enhanced')" class="px-3 py-1 rounded-md text-xs font-semibold text-slate-600 hover:text-slate-900 transition-all">
+                  AI Enhanced (ONNX)
+                </button>
+              </div>
+              <div id="onnxStatusBadge" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-300 font-mono text-[10px] font-semibold text-slate-700">
+                <span id="onnxDot" class="w-1.5 h-1.5 rounded-full bg-slate-400"></span>
+                <span id="onnxStatusText">INITIALIZING</span>
+                <button id="onnxRetryBtn" onclick="initOnnxEngine(true)" class="hidden ml-1 px-1.5 py-0.5 rounded bg-rose-600 hover:bg-rose-700 text-white text-[9px] font-bold">RETRY</button>
+              </div>
+              <button onclick="document.getElementById('onnxModelInput').click()" class="px-2.5 py-1.5 rounded-lg text-[11px] font-mono font-semibold bg-white border border-slate-300 hover:bg-slate-50 text-slate-700" title="Optional: Override with a local .onnx model file">
+                Override .ONNX
+              </button>
+              <input id="onnxModelInput" type="file" accept=".onnx" class="hidden" onchange="loadLocalOnnxModel(this.files[0])" />
+              <button onclick="regenerateAllPortraits()" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white border border-slate-300 hover:bg-slate-50 text-slate-700">
+                Regenerate All
+              </button>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2">
+              <select id="exportFormatSelect" class="px-2.5 py-1.5 rounded-lg text-xs font-mono bg-white border border-slate-300 text-slate-700 focus:outline-none focus:border-emerald-500">
+                <option value="image/jpeg">Format: JPG (95%)</option>
+                <option value="image/png">Format: PNG (Lossless)</option>
+                <option value="image/webp">Format: WebP (95%)</option>
+              </select>
+              <select id="zipExportMode" class="px-2.5 py-1.5 rounded-lg text-xs font-mono bg-white border border-slate-300 text-slate-700 focus:outline-none focus:border-emerald-500">
+                <option value="originals">ZIP: All Originals</option>
+                <option value="enhanced">ZIP: All Enhanced</option>
+                <option value="both">ZIP: Both Versions</option>
+              </select>
+              <button onclick="downloadSelectedZip()" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-cyan-700 hover:bg-cyan-800 text-white transition-colors">
+                Download Selected
+              </button>
+              <button onclick="downloadAllZip()" id="downloadAllBtn" class="px-4 py-1.5 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm flex items-center gap-2 transition-colors">
+                <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="7 10 12 15 17 10" />
+                  <line x1="12" y1="15" x2="12" y2="3" />
+                </svg>
+                DOWNLOAD ALL PORTRAITS
+              </button>
+            </div>
+          </div>
+
+          <!-- ZIP Progress Bar -->
+          <div id="zipProgressWrap" class="hidden glass-card rounded-xl p-3 flex items-center gap-3">
+            <span class="font-mono text-xs font-semibold text-slate-700 whitespace-nowrap" id="zipProgressText">Building ZIP...</span>
+            <div class="flex-1 h-2 bg-slate-200 rounded-full overflow-hidden">
+              <div id="zipProgressBar" class="h-full bg-emerald-500 transition-all duration-150" style="width: 0%"></div>
+            </div>
+          </div>
+
+          <!-- Portrait Grid -->
+          <div id="portraitGrid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+            <!-- Populated dynamically -->
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ========== TAB 2: HOW IT WORKS ========== -->
+    <section id="tab-how" class="hidden max-w-4xl mx-auto space-y-6">
+      <div class="glass-card rounded-2xl p-6 sm:p-8">
+        <span class="font-mono text-xs font-semibold text-cyan-700 uppercase tracking-wider">Pipeline Architecture</span>
+        <h2 class="font-display text-2xl sm:text-3xl font-bold text-slate-900 mt-1">How VISION X Works</h2>
+        <p class="text-slate-600 mt-2 text-sm sm:text-base leading-relaxed">
+          VISION X executes a 7-stage computer vision pipeline directly inside your browser using WebAssembly and Canvas pixel processing.
+        </p>
+
+        <div class="grid sm:grid-cols-2 gap-4 mt-6">
+          <div class="p-4 rounded-xl bg-white/80 border border-slate-200">
+            <span class="font-mono text-xs font-bold text-emerald-600">01 / DETECTION</span>
+            <h3 class="font-display font-semibold text-slate-900 mt-1">face-api.js Dual Engine</h3>
+            <p class="text-xs text-slate-600 mt-1.5 leading-relaxed">Uses <strong>TinyFaceDetector</strong> (inputSize 512) with automatic fallback to <strong>SSD MobileNet v1</strong> and Non-Maximum Suppression (NMS) deduplication.</p>
+          </div>
+          <div class="p-4 rounded-xl bg-white/80 border border-slate-200">
+            <span class="font-mono text-xs font-bold text-emerald-600">02 / HEAD PRESERVATION</span>
+            <h3 class="font-display font-semibold text-slate-900 mt-1">Adaptive Head-Region Math</h3>
+            <p class="text-xs text-slate-600 mt-1.5 leading-relaxed">Expands every bounding box conservatively: <strong>+0.65×</strong> top padding for hair, <strong>+0.35×</strong> bottom padding for jawline/neck, and <strong>+0.40×</strong> side padding for ears and framing.</p>
+          </div>
+          <div class="p-4 rounded-xl bg-white/80 border border-slate-200">
+            <span class="font-mono text-xs font-bold text-cyan-700">03 / ENHANCEMENT</span>
+            <h3 class="font-display font-semibold text-slate-900 mt-1">Local Clarity Processing</h3>
+            <p class="text-xs text-slate-600 mt-1.5 leading-relaxed">Applies a genuine client-side unsharp mask convolution kernel with gentle contrast boost to improve crispness without altering facial features or sending data to external APIs.</p>
+          </div>
+          <div class="p-4 rounded-xl bg-white/80 border border-slate-200">
+            <span class="font-mono text-xs font-bold text-cyan-700">04 / ARCHIVING</span>
+            <h3 class="font-display font-semibold text-slate-900 mt-1">Real ZIP Packaging</h3>
+            <p class="text-xs text-slate-600 mt-1.5 leading-relaxed">Bundles every extracted portrait into <code>VISION_X_PORTRAITS.zip</code> using JSZip, supporting both single-mode and dual-folder (<code>ORIGINAL/</code> &amp; <code>ENHANCED/</code>) exports.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ========== TAB 3: ABOUT & PRIVACY ========== -->
+    <section id="tab-about" class="hidden max-w-4xl mx-auto space-y-6">
+      <div class="glass-card rounded-2xl p-6 sm:p-8 space-y-4">
+        <span class="font-mono text-xs font-semibold text-emerald-700 uppercase tracking-wider">Privacy &amp; Security Guarantee</span>
+        <h2 class="font-display text-2xl sm:text-3xl font-bold text-slate-900">Your Photos Never Leave Your Device</h2>
+        <p class="text-slate-600 text-sm sm:text-base leading-relaxed">
+          VISION X is engineered as a zero-upload, privacy-first image processing tool. Because personal and group photographs are sensitive, all AI detection, cropping, enhancement, and ZIP generation happen strictly inside your browser's memory.
+        </p>
+        <ul class="space-y-2.5 text-sm text-slate-700 pt-2">
+          <li class="flex items-start gap-2.5"><span class="text-emerald-600 font-bold">✓</span> No server uploads or cloud storage of any photograph.</li>
+          <li class="flex items-start gap-2.5"><span class="text-emerald-600 font-bold">✓</span> No facial recognition, identity matching, or biometric embedding extraction.</li>
+          <li class="flex items-start gap-2.5"><span class="text-emerald-600 font-bold">✓</span> Instant memory clearance when you click "Remove / Reset" or close the tab.</li>
+        </ul>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- ==================== FOOTER ==================== -->
+  <footer class="border-t border-slate-300/80 bg-white/40 mt-auto">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 flex flex-wrap items-center justify-between gap-2 text-xs font-mono text-slate-500">
+      <span>VISION X // AI FACE EXTRACTION SYSTEM</span>
+      <span>100% LOCAL IN-BROWSER PROCESSING &bull; MEDIAPIPE + JSZIP</span>
+    </div>
+  </footer>
+
+  <!-- ==================== FULL PREVIEW MODAL ==================== -->
+  <div id="previewModal" class="hidden fixed inset-0 z-50 bg-slate-900/75 backdrop-blur-xs flex items-center justify-center p-4" onclick="closePreviewModal(event)">
+    <div class="glass-card rounded-2xl max-w-lg w-full overflow-hidden bg-white" onclick="event.stopPropagation()">
+      <div class="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
+        <div>
+          <h3 id="previewModalTitle" class="font-mono font-bold text-slate-900 text-sm">FACE_001</h3>
+          <p id="previewModalSubtitle" class="font-mono text-[11px] text-slate-500">—</p>
+        </div>
+        <button onclick="closePreviewModal()" class="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500">✕</button>
+      </div>
+      <div class="p-4 bg-slate-100 flex items-center justify-center">
+        <img id="previewModalImg" src="" alt="Portrait Preview" class="max-h-[65vh] rounded-lg border border-slate-300 shadow-sm" />
+      </div>
+      <div class="px-5 py-3.5 border-t border-slate-200 flex justify-end gap-2">
+        <button onclick="closePreviewModal()" class="px-4 py-2 rounded-lg text-xs font-semibold border border-slate-300 hover:bg-slate-50 text-slate-700">Close</button>
+        <button id="previewModalDownload" class="px-4 py-2 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white">Download JPG</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== CROP ADJUSTMENT MODAL ==================== -->
+  <div id="cropModal" class="hidden fixed inset-0 z-50 bg-slate-900/75 backdrop-blur-xs flex items-center justify-center p-4" onclick="closeCropModal(event)">
+    <div class="glass-card rounded-2xl max-w-2xl w-full overflow-hidden bg-white" onclick="event.stopPropagation()">
+      <div class="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
+        <div>
+          <h3 id="cropModalTitle" class="font-mono font-bold text-slate-900 text-sm">Adjust Crop — FACE_001</h3>
+          <p class="text-[11px] text-slate-500">Fine-tune head padding and framing offset in real time.</p>
+        </div>
+        <button onclick="closeCropModal()" class="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500">✕</button>
+      </div>
+      <div class="p-5 grid sm:grid-cols-2 gap-6 items-center">
+        <div class="bg-slate-100 rounded-xl p-3 border border-slate-200 flex items-center justify-center">
+          <canvas id="cropLivePreview" class="max-h-72 rounded-lg border border-slate-300 shadow-sm bg-white"></canvas>
+        </div>
+        <div class="space-y-4">
+          <div>
+            <div class="flex justify-between font-mono text-[11px] text-slate-700 mb-1">
+              <span>Top Padding (Hair/Forehead)</span><span id="valPadTop">0.65×</span>
+            </div>
+            <input type="range" id="sliderPadTop" min="0.2" max="1.4" step="0.05" value="0.65" class="w-full" />
+          </div>
+          <div>
+            <div class="flex justify-between font-mono text-[11px] text-slate-700 mb-1">
+              <span>Bottom Padding (Chin/Neck)</span><span id="valPadBottom">0.35×</span>
+            </div>
+            <input type="range" id="sliderPadBottom" min="0.1" max="1.2" step="0.05" value="0.35" class="w-full" />
+          </div>
+          <div>
+            <div class="flex justify-between font-mono text-[11px] text-slate-700 mb-1">
+              <span>Side Padding (Ears/Width)</span><span id="valPadSide">0.40×</span>
+            </div>
+            <input type="range" id="sliderPadSide" min="0.1" max="1.2" step="0.05" value="0.40" class="w-full" />
+          </div>
+          <div>
+            <div class="flex justify-between font-mono text-[11px] text-slate-700 mb-1">
+              <span>X Offset</span><span id="valOffsetX">0px</span>
+            </div>
+            <input type="range" id="sliderOffsetX" min="-120" max="120" step="2" value="0" class="w-full" />
+          </div>
+          <div>
+            <div class="flex justify-between font-mono text-[11px] text-slate-700 mb-1">
+              <span>Y Offset</span><span id="valOffsetY">0px</span>
+            </div>
+            <input type="range" id="sliderOffsetY" min="-120" max="120" step="2" value="0" class="w-full" />
+          </div>
+        </div>
+      </div>
+      <div class="px-5 py-3.5 border-t border-slate-200 flex justify-end gap-2">
+        <button onclick="resetCropSliders()" class="px-3.5 py-2 rounded-lg text-xs font-semibold border border-slate-300 hover:bg-slate-50 text-slate-700 mr-auto">Reset Default</button>
+        <button onclick="closeCropModal()" class="px-4 py-2 rounded-lg text-xs font-semibold border border-slate-300 hover:bg-slate-50 text-slate-700">Cancel</button>
+        <button onclick="applyCropAdjustment()" class="px-4 py-2 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white">Apply &amp; Regenerate</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== TOAST CONTAINER ==================== -->
+  <div id="toastContainer" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-[calc(100%-2rem)] pointer-events-none"></div>
+
+  <!-- ==================== APPLICATION SCRIPT ==================== -->
+  <script>
+    // ----- CONSTANTS -----
+    const MODEL_URL = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api/model/';
+    const DEFAULT_PADDING = { padTop: 0.65, padBottom: 0.35, padSide: 0.40, offsetX: 0, offsetY: 0 };
+    const MIN_CONFIDENCE = 0.75; // 75% minimum face detection confidence threshold
+    const MAX_FILE_SIZE = 25 * 1024 * 1024; // 25 MB
+    const ALLOWED_TYPES = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
+    const PIPELINE_STAGES = [
+      'IMAGE UPLOADED',
+      'IMAGE ANALYSIS',
+      'FACE DETECTION',
+      'HEAD REGION VALIDATION',
+      'PORTRAIT EXTRACTION',
+      'OPTIONAL ENHANCEMENT',
+      'RESULTS READY'
+    ];
+
+    // ----- STATE -----
+    let engineReady = false;
+    let ssdLoaded = false;
+    let onnxSession = null;
+    let onnxProvider = 'none'; // 'webgpu' | 'wasm' | 'none'
+    let onnxModelLoading = false;
+    let sourceImage = null;
+    let sourceFileName = '';
+    let portraits = [];
+    let excludedDetections = [];
+    let totalDetectedCount = 0;
+    let globalMode = 'original';
+    let editingPortraitId = null;
+
+    // ----- DOM REFS -----
+    const heroSection = document.getElementById('heroSection');
+    const uploadCard = document.getElementById('uploadCard');
+    const dropzone = document.getElementById('dropzone');
+    const fileInput = document.getElementById('fileInput');
+    const browseBtn = document.getElementById('browseBtn');
+    const pipelineCard = document.getElementById('pipelineCard');
+    const workspaceSection = document.getElementById('workspaceSection');
+    const previewCanvas = document.getElementById('previewCanvas');
+    const scanLineOverlay = document.getElementById('scanLineOverlay');
+    const noFacesBanner = document.getElementById('noFacesBanner');
+    const galleryContainer = document.getElementById('galleryContainer');
+    const portraitGrid = document.getElementById('portraitGrid');
+
+    function setStatus(text, dotClass = 'bg-amber-500', showRetry = false) {
+      const statusText = document.getElementById('statusText');
+      const statusDot = document.getElementById('statusDot');
+      const retryBtn = document.getElementById('retryEngineBtn');
+      if (statusText) statusText.textContent = text;
+      if (statusDot) statusDot.className = `w-2 h-2 rounded-full ${dotClass} pulse-dot`;
+      if (retryBtn) retryBtn.classList.toggle('hidden', !showRetry);
+    }
+
+    function enhancePortraitDataUrl(p, scaleFactor = 2) {
+      // Genuine 2x upscaled canvas from original full-resolution crop coordinates
+      const targetW = Math.round(p.crop.w * scaleFactor);
+      const targetH = Math.round(p.crop.h * scaleFactor);
+      const off = document.createElement('canvas');
+      off.width = targetW;
+      off.height = targetH;
+      const ctx = off.getContext('2d');
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(sourceImage, p.crop.x, p.crop.y, p.crop.w, p.crop.h, 0, 0, targetW, targetH);
+      enhanceCanvasPixels(off);
+      const mime = document.getElementById('exportFormatSelect')?.value || 'image/jpeg';
+      const quality = mime === 'image/png' ? 1.0 : 0.95;
+      const dataUrl = off.toDataURL(mime, quality);
+      return { dataUrl, width: targetW, height: targetH, bytes: estimateDataUrlBytes(dataUrl) };
+    }
+
+    // ----- LOCAL ONNX RUNTIME WEB (WebGPU + WASM CPU FALLBACK) -----
+    const ONNX_MODEL_URL = 'https://huggingface.co/thisismert/real-esrgan-onnx/resolve/main/onnx/realesr-general-x4v3.onnx';
+    const ONNX_IDB_NAME = 'vision_x_onnx_store_v1';
+    const ONNX_IDB_STORE = 'models';
+    const ONNX_MODEL_KEY = 'realesr-general-x4v3.onnx';
+    let onnxWarningShown = false;
+    let onnxModelInfo = null;
+
+    function setOnnxStatus(text, dotClass = 'bg-slate-400', showRetry = false) {
+      const t = document.getElementById('onnxStatusText');
+      const d = document.getElementById('onnxDot');
+      const r = document.getElementById('onnxRetryBtn');
+      if (t) t.textContent = text;
+      if (d) d.className = `w-1.5 h-1.5 rounded-full ${dotClass}`;
+      if (r) r.classList.toggle('hidden', !showRetry);
+    }
+
+    function openOnnxDb() {
+      return new Promise((resolve, reject) => {
+        if (!('indexedDB' in window)) {
+          reject(new Error('IndexedDB is not supported in this browser.'));
+          return;
+        }
+        const req = indexedDB.open(ONNX_IDB_NAME, 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(ONNX_IDB_STORE)) {
+            db.createObjectStore(ONNX_IDB_STORE);
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error || new Error('Failed to open IndexedDB.'));
+      });
+    }
+
+    async function getCachedOnnxBuffer() {
+      try {
+        const db = await openOnnxDb();
+        return await new Promise((resolve, reject) => {
+          const tx = db.transaction(ONNX_IDB_STORE, 'readonly');
+          const store = tx.objectStore(ONNX_IDB_STORE);
+          const req = store.get(ONNX_MODEL_KEY);
+          req.onsuccess = () => {
+            const entry = req.result;
+            resolve(entry && entry.url === ONNX_MODEL_URL ? entry.buffer : null);
+          };
+          req.onerror = () => reject(req.error);
+        });
+      } catch (err) {
+        console.warn('IndexedDB read skipped:', err);
+        return null;
+      }
+    }
+
+    async function saveCachedOnnxBuffer(buffer) {
+      try {
+        const db = await openOnnxDb();
+        await new Promise((resolve, reject) => {
+          const tx = db.transaction(ONNX_IDB_STORE, 'readwrite');
+          const store = tx.objectStore(ONNX_IDB_STORE);
+          const req = store.put({ url: ONNX_MODEL_URL, buffer, savedAt: Date.now() }, ONNX_MODEL_KEY);
+          req.onsuccess = () => resolve();
+          req.onerror = () => reject(req.error);
+        });
+      } catch (err) {
+        console.warn('IndexedDB write skipped:', err);
+      }
+    }
+
+    async function detectExecutionProvider() {
+      if (typeof navigator !== 'undefined' && 'gpu' in navigator && navigator.gpu) {
+        try {
+          const adapter = await navigator.gpu.requestAdapter();
+          if (adapter) {
+            return 'webgpu';
+          }
+        } catch (gpuErr) {
+          console.warn('WebGPU adapter check failed, falling back to WASM:', gpuErr);
+        }
+      }
+      return 'wasm';
+    }
+
+    async function downloadModelWithProgress(url, maxRetries = 2) {
+      let attempt = 0;
+      let lastError = null;
+
+      while (attempt <= maxRetries) {
+        try {
+          const response = await fetch(url, { mode: 'cors' });
+          if (!response.ok) {
+            throw new Error(`HTTP ${response.status} (${response.statusText || 'Fetch failed'})`);
+          }
+
+          const contentLength = Number(response.headers.get('content-length') || 0);
+          if (!response.body) {
+            const buf = await response.arrayBuffer();
+            setOnnxStatus(`DOWNLOADING MODEL (${formatBytes(buf.byteLength)})`, 'bg-amber-500', false);
+            return buf;
+          }
+
+          const reader = response.body.getReader();
+          const chunks = [];
+          let received = 0;
+
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            chunks.push(value);
+            received += value.byteLength;
+            if (contentLength > 0) {
+              const pct = Math.min(100, Math.round((received / contentLength) * 100));
+              setOnnxStatus(`DOWNLOADING MODEL ${pct}%`, 'bg-amber-500', false);
+            } else {
+              setOnnxStatus(`DOWNLOADING MODEL (${formatBytes(received)})`, 'bg-amber-500', false);
+            }
+          }
+
+          const merged = new Uint8Array(received);
+          let offset = 0;
+          for (const chunk of chunks) {
+            merged.set(chunk, offset);
+            offset += chunk.byteLength;
+          }
+          return merged.buffer;
+        } catch (err) {
+          lastError = err;
+          attempt++;
+          if (attempt <= maxRetries) {
+            setOnnxStatus(`DOWNLOADING MODEL (RETRY ${attempt}/${maxRetries})`, 'bg-amber-500', false);
+            await sleep(500 * attempt);
+          }
+        }
+      }
+
+      throw lastError || new Error('Model download failed.');
+    }
+
+    function validateOnnxBytes(buffer) {
+      if (!(buffer instanceof ArrayBuffer) || buffer.byteLength < 1024) {
+        throw new Error(`Downloaded ONNX payload is too small or empty (${buffer ? buffer.byteLength : 0} bytes).`);
+      }
+      // Check for HTML error pages accidentally returned with 200 OK
+      const headText = new TextDecoder().decode(new Uint8Array(buffer.slice(0, 64))).trim().toLowerCase();
+      if (headText.startsWith('<!doctype') || headText.startsWith('<html')) {
+        throw new Error('Received HTML instead of binary .onnx model weights.');
+      }
+      return true;
+    }
+
+    async function createSessionWithFallback(arrayBuf, preferredProvider) {
+      const providersToTry = preferredProvider === 'webgpu' ? ['webgpu', 'wasm'] : ['wasm'];
+      let lastErr = null;
+
+      for (const ep of providersToTry) {
+        try {
+          const session = await ort.InferenceSession.create(arrayBuf, {
+            executionProviders: [ep],
+            graphOptimizationLevel: 'all'
+          });
+          return { session, provider: ep };
+        } catch (err) {
+          console.warn(`ONNX session failed on execution provider "${ep}":`, err);
+          lastErr = err;
+        }
+      }
+
+      throw lastErr || new Error('Unable to initialize ONNX Runtime session on WebGPU or WASM.');
+    }
+
+    function inspectAndVerifyModelSession(session) {
+      const inputName = session.inputNames && session.inputNames[0];
+      const outputName = session.outputNames && session.outputNames[0];
+      if (!inputName || !outputName) {
+        throw new Error('ONNX model is missing valid input or output tensor names.');
+      }
+      const inputMeta = session.inputMetadata ? session.inputMetadata[inputName] : null;
+      const outputMeta = session.outputMetadata ? session.outputMetadata[outputName] : null;
+      const dtype = inputMeta?.type || 'float32';
+      const dims = inputMeta?.dimensions || null;
+      const outDims = outputMeta?.dimensions || null;
+
+      return {
+        inputName,
+        outputName,
+        dtype,
+        inputDims: dims,
+        outputDims: outDims,
+        channelOrder: 'RGB (NCHW)',
+        normalization: '0.0 - 1.0'
+      };
+    }
+
+    window.initOnnxEngine = async function(forceReload = false) {
+      if (onnxSession && !forceReload) return true;
+      if (onnxModelLoading) return false;
+      if (typeof ort === 'undefined') {
+        setOnnxStatus('AI ENGINE ERROR', 'bg-rose-500', true);
+        if (!onnxWarningShown) {
+          onnxWarningShown = true;
+          showToast('ONNX Runtime Web failed to load from CDN.', 'error');
+        }
+        return false;
+      }
+
+      onnxModelLoading = true;
+      try {
+        setOnnxStatus('INITIALIZING', 'bg-amber-500', false);
+        ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.19.2/dist/';
+        const preferredProvider = await detectExecutionProvider();
+
+        let arrayBuf = !forceReload ? await getCachedOnnxBuffer() : null;
+        if (!arrayBuf) {
+          setOnnxStatus('DOWNLOADING MODEL', 'bg-amber-500', false);
+          arrayBuf = await downloadModelWithProgress(ONNX_MODEL_URL, 2);
+          setOnnxStatus('VERIFYING MODEL', 'bg-cyan-500', false);
+          validateOnnxBytes(arrayBuf);
+          await saveCachedOnnxBuffer(arrayBuf);
+        } else {
+          setOnnxStatus('VERIFYING MODEL', 'bg-cyan-500', false);
+          validateOnnxBytes(arrayBuf);
+        }
+
+        setOnnxStatus('INITIALIZING ONNX SESSION', 'bg-cyan-500', false);
+        const { session, provider } = await createSessionWithFallback(arrayBuf, preferredProvider);
+        onnxSession = session;
+        onnxProvider = provider;
+        onnxModelInfo = inspectAndVerifyModelSession(session);
+        onnxWarningShown = false;
+
+        const modeLabel = provider === 'webgpu' ? 'GPU ACCELERATED (WebGPU)' : 'CPU PROCESSING (WASM)';
+        setOnnxStatus(`AI ENGINE READY • ${modeLabel}`, provider === 'webgpu' ? 'bg-emerald-500' : 'bg-cyan-600', false);
+        showToast(
+          `AI ENGINE READY (${modeLabel}) — ${formatBytes(arrayBuf.byteLength)} [${onnxModelInfo.inputName} → ${onnxModelInfo.outputName}]`,
+          'success'
+        );
+        return true;
+      } catch (err) {
+        console.warn('ONNX model initialization failed:', err);
+        onnxSession = null;
+        onnxProvider = 'none';
+        onnxModelInfo = null;
+        setOnnxStatus('AI ENGINE ERROR', 'bg-rose-500', true);
+        if (!onnxWarningShown) {
+          onnxWarningShown = true;
+          showToast(`ONNX model load error: ${err.message || 'Download or session initialization failed.'}`, 'error');
+        }
+        return false;
+      } finally {
+        onnxModelLoading = false;
+      }
+    };
+
+    window.loadLocalOnnxModel = async function(file) {
+      if (!file) return;
+      if (typeof ort === 'undefined') {
+        showToast('ONNX Runtime Web failed to load from CDN.', 'error');
+        return;
+      }
+      onnxModelLoading = true;
+      try {
+        setOnnxStatus('INITIALIZING', 'bg-amber-500', false);
+        ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.19.2/dist/';
+        const preferredProvider = await detectExecutionProvider();
+        setOnnxStatus('VERIFYING MODEL', 'bg-cyan-500', false);
+        const arrayBuf = await file.arrayBuffer();
+        validateOnnxBytes(arrayBuf);
+        await saveCachedOnnxBuffer(arrayBuf);
+
+        setOnnxStatus('INITIALIZING ONNX SESSION', 'bg-cyan-500', false);
+        const { session, provider } = await createSessionWithFallback(arrayBuf, preferredProvider);
+        onnxSession = session;
+        onnxProvider = provider;
+        onnxModelInfo = inspectAndVerifyModelSession(session);
+        onnxWarningShown = false;
+
+        const modeLabel = provider === 'webgpu' ? 'GPU ACCELERATED (WebGPU)' : 'CPU PROCESSING (WASM)';
+        setOnnxStatus(`AI ENGINE READY • ${modeLabel}`, provider === 'webgpu' ? 'bg-emerald-500' : 'bg-cyan-600', false);
+        showToast(`Loaded ${file.name} (${formatBytes(arrayBuf.byteLength)}) — ${modeLabel}`, 'success');
+      } catch (err) {
+        console.error('ONNX model load error:', err);
+        onnxSession = null;
+        onnxProvider = 'none';
+        onnxModelInfo = null;
+        setOnnxStatus('AI ENGINE ERROR', 'bg-rose-500', true);
+        showToast(`Failed to load ONNX model: ${err.message || 'Check model compatibility.'}`, 'error');
+      } finally {
+        onnxModelLoading = false;
+      }
+    };
+
+    async function runOnnxSuperResolution(p) {
+      if (!onnxSession) {
+        throw new Error('ONNX inference session is not initialized.');
+      }
+      const meta = onnxModelInfo || inspectAndVerifyModelSession(onnxSession);
+      const inputName = meta.inputName;
+      const outputName = meta.outputName;
+
+      // Draw original full-resolution crop onto source canvas
+      const srcW = p.crop.w;
+      const srcH = p.crop.h;
+      const srcCanvas = document.createElement('canvas');
+      srcCanvas.width = srcW;
+      srcCanvas.height = srcH;
+      const sCtx = srcCanvas.getContext('2d');
+      sCtx.drawImage(sourceImage, p.crop.x, p.crop.y, srcW, srcH, 0, 0, srcW, srcH);
+
+      // Process in safe 128x128 tiles with 16px overlap to prevent browser OOM
+      const tileSize = 128;
+      const pad = 16;
+      const step = tileSize - pad * 2;
+      const scale = 2; // Output canvas auto-adapts to model's returned tensor dims on first tile
+
+      let actualScale = scale;
+      let outCanvas = null;
+      let oCtx = null;
+
+      for (let ty = 0; ty < srcH; ty += step) {
+        for (let tx = 0; tx < srcW; tx += step) {
+          const w = Math.min(tileSize, srcW - tx);
+          const h = Math.min(tileSize, srcH - ty);
+          const tileData = sCtx.getImageData(tx, ty, w, h).data;
+
+          // Build NCHW Float32 tensor [1, 3, h, w] normalized to [0, 1]
+          const floatArr = new Float32Array(3 * h * w);
+          for (let i = 0; i < w * h; i++) {
+            floatArr[i] = tileData[i * 4] / 255.0;
+            floatArr[w * h + i] = tileData[i * 4 + 1] / 255.0;
+            floatArr[2 * w * h + i] = tileData[i * 4 + 2] / 255.0;
+          }
+
+          const tensor = new ort.Tensor('float32', floatArr, [1, 3, h, w]);
+          const results = await onnxSession.run({ [inputName]: tensor });
+          const outTensor = results[outputName];
+          const [, , outH, outW] = outTensor.dims;
+
+          if (!outCanvas) {
+            actualScale = Math.max(1, Math.round(outW / w));
+            outCanvas = document.createElement('canvas');
+            outCanvas.width = srcW * actualScale;
+            outCanvas.height = srcH * actualScale;
+            oCtx = outCanvas.getContext('2d');
+          }
+
+          const tileOutCanvas = document.createElement('canvas');
+          tileOutCanvas.width = outW;
+          tileOutCanvas.height = outH;
+          const toCtx = tileOutCanvas.getContext('2d');
+          const imgData = toCtx.createImageData(outW, outH);
+          const data = outTensor.data;
+          const plane = outW * outH;
+          for (let i = 0; i < plane; i++) {
+            imgData.data[i * 4] = Math.max(0, Math.min(255, Math.round(data[i] * 255)));
+            imgData.data[i * 4 + 1] = Math.max(0, Math.min(255, Math.round(data[plane + i] * 255)));
+            imgData.data[i * 4 + 2] = Math.max(0, Math.min(255, Math.round(data[2 * plane + i] * 255)));
+            imgData.data[i * 4 + 3] = 255;
+          }
+          toCtx.putImageData(imgData, 0, 0);
+          oCtx.drawImage(tileOutCanvas, tx * actualScale, ty * actualScale);
+        }
+      }
+
+      const mime = document.getElementById('exportFormatSelect')?.value || 'image/jpeg';
+      const quality = mime === 'image/png' ? 1.0 : 0.95;
+      const dataUrl = outCanvas.toDataURL(mime, quality);
+      return { dataUrl, width: outCanvas.width, height: outCanvas.height, bytes: estimateDataUrlBytes(dataUrl) };
+    }
+
+    function estimateDataUrlBytes(dataUrl) {
+      const base64 = dataUrl.split(',')[1] || '';
+      return Math.round((base64.length * 3) / 4);
+    }
+
+    function formatBytes(bytes) {
+      if (!bytes) return '—';
+      if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+      return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+    }
+
+    function getExtFromMime(mime) {
+      if (mime === 'image/png') return 'png';
+      if (mime === 'image/webp') return 'webp';
+      return 'jpg';
+    }
+
+    function showToast(message, type = 'info') {
+      const container = document.getElementById('toastContainer');
+      if (!container) return;
+      const styles = {
+        success: 'bg-slate-900 border-emerald-500 text-white',
+        error: 'bg-rose-950 border-rose-500 text-rose-50',
+        warning: 'bg-amber-950 border-amber-500 text-amber-50',
+        info: 'bg-slate-800 border-cyan-500 text-white'
+      };
+      const dotColors = {
+        success: 'bg-[#00E676]',
+        error: 'bg-rose-400',
+        warning: 'bg-amber-400',
+        info: 'bg-cyan-400'
+      };
+      const toast = document.createElement('div');
+      toast.className = `pointer-events-auto flex items-center gap-2.5 px-4 py-3 rounded-xl border shadow-lg text-xs font-medium transition-all duration-300 ${styles[type] || styles.info}`;
+      toast.innerHTML = `<span class="w-2 h-2 rounded-full shrink-0 ${dotColors[type] || dotColors.info}"></span><span>${message}</span>`;
+      container.appendChild(toast);
+      setTimeout(() => {
+        toast.style.opacity = '0';
+        toast.style.transform = 'translateY(6px)';
+        setTimeout(() => toast.remove(), 300);
+      }, 3600);
+    }
+
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+    function renderStageSteps(activeIndex) {
+      const stageSteps = document.getElementById('stageSteps');
+      const stageLabel = document.getElementById('pipelineStageLabel');
+      const pctEl = document.getElementById('pipelinePercent');
+      const barEl = document.getElementById('pipelineProgressBar');
+      const pct = Math.round(((activeIndex + 1) / PIPELINE_STAGES.length) * 100);
+      if (stageLabel) stageLabel.textContent = PIPELINE_STAGES[activeIndex] || 'COMPLETE';
+      if (pctEl) pctEl.textContent = `${pct}%`;
+      if (barEl) barEl.style.width = `${pct}%`;
+      if (!stageSteps) return;
+      stageSteps.innerHTML = PIPELINE_STAGES.map((name, idx) => {
+        const done = idx < activeIndex;
+        const current = idx === activeIndex;
+        const cls = done
+          ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+          : current
+            ? 'bg-slate-900 border-slate-900 text-[#00E676]'
+            : 'bg-white/60 border-slate-200 text-slate-400';
+        return `<div class="px-2 py-1.5 rounded-lg border font-mono text-[9px] font-semibold text-center truncate ${cls}">${idx + 1}. ${name}</div>`;
+      }).join('');
+    }
+    // ----- INITIALIZE @vladmandic/face-api -----
+    window.initFaceDetector = async function initFaceDetector() {
+      try {
+        engineReady = false;
+        setStatus('LOADING MODEL...', 'bg-amber-500', false);
+
+        if (typeof faceapi === 'undefined') {
+          throw new Error('face-api.js failed to load from jsDelivr CDN.');
+        }
+
+        // Load SSD MobileNet v1 first for accurate crowded/group multi-face detection
+        try {
+          await faceapi.nets.ssdMobilenetv1.loadFromUri(MODEL_URL);
+          ssdLoaded = true;
+        } catch (ssdErr) {
+          console.warn('SSD MobileNet load failed, will use TinyFaceDetector:', ssdErr);
+          ssdLoaded = false;
+        }
+
+        // Also load TinyFaceDetector as secondary/fallback detector
+        await faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL);
+
+        engineReady = true;
+        setStatus(ssdLoaded ? 'ENGINE READY (SSD)' : 'ENGINE READY (TINY)', 'bg-emerald-500', false);
+        showToast(
+          ssdLoaded
+            ? 'AI multi-face engine ready (SSD MobileNet v1 + Tiled Scan).'
+            : 'AI face detection engine ready (TinyFaceDetector fallback).',
+          'success'
+        );
+      } catch (err) {
+        console.error('face-api init failed:', err);
+        engineReady = false;
+        setStatus('ERROR - RETRY', 'bg-rose-500', true);
+        showToast(`Engine load failed: ${err.message || 'Check network/CDN access.'}`, 'error');
+      }
+    };
+
+    // ----- MULTI-SCALE & OVERLAPPING TILED FACE DETECTION -----
+    async function detectOnCanvasOrImage(input) {
+      let results = [];
+      if (ssdLoaded || faceapi.nets.ssdMobilenetv1.isLoaded) {
+        const ssd = await faceapi.detectAllFaces(
+          input,
+          new faceapi.SsdMobilenetv1Options({ minConfidence: 0.28, maxResults: 100 })
+        );
+        if (ssd && ssd.length) {
+          results.push(...ssd.map(d => ({
+            boundingBox: { originX: d.box.x, originY: d.box.y, width: d.box.width, height: d.box.height },
+            categories: [{ score: d.score || 0.9 }]
+          })));
+        }
+      }
+      // Secondary pass with TinyFaceDetector for small/angled faces
+      const tiny = await faceapi.detectAllFaces(
+        input,
+        new faceapi.TinyFaceDetectorOptions({ inputSize: 608, scoreThreshold: 0.30 })
+      );
+      if (tiny && tiny.length) {
+        results.push(...tiny.map(d => ({
+          boundingBox: { originX: d.box.x, originY: d.box.y, width: d.box.width, height: d.box.height },
+          categories: [{ score: d.score || 0.8 }]
+        })));
+      }
+      return results;
+    }
+
+    async function detectFacesMultiScale(img) {
+      const imgW = img.naturalWidth;
+      const imgH = img.naturalHeight;
+      let allDetections = [];
+
+      // 1. Full-image detection pass (mapped directly to naturalWidth x naturalHeight)
+      const fullPass = await detectOnCanvasOrImage(img);
+      allDetections.push(...fullPass);
+
+      // 2. Overlapping 2x2 tiled pass for high-res/wide group photos to catch small/background faces
+      if (imgW >= 900 || imgH >= 700) {
+        const overlap = 0.25;
+        const tileW = Math.round(imgW * (0.5 + overlap / 2));
+        const tileH = Math.round(imgH * (0.5 + overlap / 2));
+        const offsets = [
+          { x: 0, y: 0 },
+          { x: imgW - tileW, y: 0 },
+          { x: 0, y: imgH - tileH },
+          { x: imgW - tileW, y: imgH - tileH }
+        ];
+
+        const tileCanvas = document.createElement('canvas');
+        tileCanvas.width = tileW;
+        tileCanvas.height = tileH;
+        const tCtx = tileCanvas.getContext('2d');
+
+        for (const off of offsets) {
+          tCtx.clearRect(0, 0, tileW, tileH);
+          tCtx.drawImage(img, off.x, off.y, tileW, tileH, 0, 0, tileW, tileH);
+          const tileDets = await detectOnCanvasOrImage(tileCanvas);
+          // Convert tile coordinates back to ORIGINAL image coordinates
+          tileDets.forEach(d => {
+            allDetections.push({
+              boundingBox: {
+                originX: d.boundingBox.originX + off.x,
+                originY: d.boundingBox.originY + off.y,
+                width: d.boundingBox.width,
+                height: d.boundingBox.height
+              },
+              categories: d.categories
+            });
+          });
+        }
+      }
+
+      // 3. Reject anomalous group-spanning boxes if smaller individual faces exist
+      const validSized = allDetections.filter(d => {
+        const areaRatio = (d.boundingBox.width * d.boundingBox.height) / (imgW * imgH);
+        const wRatio = d.boundingBox.width / imgW;
+        const hRatio = d.boundingBox.height / imgH;
+        return areaRatio > 0.0002 && !(wRatio > 0.78 && hRatio > 0.78 && allDetections.length > 1);
+      });
+
+      return applyNMS(validSized.length ? validSized : allDetections, 0.35);
+    }
+
+    // ----- NMS DEDUPLICATION -----
+    function iou(a, b) {
+      const x1 = Math.max(a.originX, b.originX);
+      const y1 = Math.max(a.originY, b.originY);
+      const x2 = Math.min(a.originX + a.width, b.originX + b.width);
+      const y2 = Math.min(a.originY + a.height, b.originY + b.height);
+      const inter = Math.max(0, x2 - x1) * Math.max(0, y2 - y1);
+      if (inter === 0) return 0;
+      const areaA = a.width * a.height;
+      const areaB = b.width * b.height;
+      return inter / (areaA + areaB - inter);
+    }
+
+    function applyNMS(detections, threshold = 0.35) {
+      const sorted = [...detections].sort((a, b) => (b.categories[0]?.score || 0) - (a.categories[0]?.score || 0));
+      const kept = [];
+      for (const det of sorted) {
+        if (!kept.some(k => iou(k.boundingBox, det.boundingBox) > threshold)) {
+          kept.push(det);
+        }
+      }
+      // Sort left-to-right for intuitive IDs
+      return kept.sort((a, b) => a.boundingBox.originX - b.boundingBox.originX);
+    }
+
+    // ----- CROP BOX COMPUTATION (HEAD PRESERVATION) -----
+    function computeCropBox(bbox, params, imgW, imgH) {
+      const padTop = bbox.height * params.padTop;
+      const padBottom = bbox.height * params.padBottom;
+      const padSide = bbox.width * params.padSide;
+
+      let x = bbox.originX - padSide + params.offsetX;
+      let y = bbox.originY - padTop + params.offsetY;
+      let w = bbox.width + padSide * 2;
+      let h = bbox.height + padTop + padBottom;
+
+      // Enforce natural 3:4 portrait aspect ratio without stretching
+      const targetRatio = 3 / 4;
+      const currentRatio = w / h;
+      if (currentRatio < targetRatio) {
+        const newW = h * targetRatio;
+        x -= (newW - w) / 2;
+        w = newW;
+      } else {
+        const newH = w / targetRatio;
+        y -= (newH - h) / 2;
+        h = newH;
+      }
+
+      const hitBoundary = x < 0 || y < 0 || (x + w) > imgW || (y + h) > imgH;
+      const isTooSmall = bbox.width < 40 || bbox.height < 40;
+
+      // Clamp to original image boundaries
+      const cx = Math.max(0, Math.round(x));
+      const cy = Math.max(0, Math.round(y));
+      const cw = Math.max(10, Math.min(imgW - cx, Math.round(w)));
+      const ch = Math.max(10, Math.min(imgH - cy, Math.round(h)));
+
+      return { x: cx, y: cy, w: cw, h: ch, flagged: hitBoundary || isTooSmall, hitBoundary, isTooSmall };
+    }
+
+    // ----- IMAGE ENHANCEMENT (UNSHARP MASK + GENTLE CONTRAST) -----
+    function enhanceCanvasPixels(canvas) {
+      const ctx = canvas.getContext('2d');
+      const w = canvas.width;
+      const h = canvas.height;
+      const srcData = ctx.getImageData(0, 0, w, h);
+      const src = srcData.data;
+      const out = ctx.createImageData(w, h);
+      const dst = out.data;
+
+      // Mild sharpening kernel (unsharp effect)
+      const amount = 0.35;
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const i = (y * w + x) * 4;
+          if (y === 0 || y === h - 1 || x === 0 || x === w - 1) {
+            dst[i] = src[i];
+            dst[i + 1] = src[i + 1];
+            dst[i + 2] = src[i + 2];
+            dst[i + 3] = src[i + 3];
+            continue;
+          }
+          for (let c = 0; c < 3; c++) {
+            const center = src[i + c];
+            const neighbors = (
+              src[((y - 1) * w + x) * 4 + c] +
+              src[((y + 1) * w + x) * 4 + c] +
+              src[(y * w + (x - 1)) * 4 + c] +
+              src[(y * w + (x + 1)) * 4 + c]
+            ) * 0.25;
+            let val = center + (center - neighbors) * amount;
+            // Gentle contrast boost around midpoint 128
+            val = (val - 128) * 1.07 + 128;
+            dst[i + c] = Math.max(0, Math.min(255, val));
+          }
+          dst[i + 3] = src[i + 3];
+        }
+      }
+      ctx.putImageData(out, 0, 0);
+    }
+
+    function generatePortraitDataUrls(bbox, params) {
+      const crop = computeCropBox(bbox, params, sourceImage.naturalWidth, sourceImage.naturalHeight);
+      const off = document.createElement('canvas');
+      off.width = crop.w;
+      off.height = crop.h;
+      const ctx = off.getContext('2d');
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(sourceImage, crop.x, crop.y, crop.w, crop.h, 0, 0, crop.w, crop.h);
+      const mime = document.getElementById('exportFormatSelect')?.value || 'image/jpeg';
+      const quality = mime === 'image/png' ? 1.0 : 0.95;
+      const originalUrl = off.toDataURL(mime, quality);
+
+      return { crop, originalUrl, originalBytes: estimateDataUrlBytes(originalUrl) };
+    }
+
+    function enhancePortraitDataUrl(p) {
+      const off = document.createElement('canvas');
+      off.width = p.crop.w;
+      off.height = p.crop.h;
+      const ctx = off.getContext('2d');
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(sourceImage, p.crop.x, p.crop.y, p.crop.w, p.crop.h, 0, 0, p.crop.w, p.crop.h);
+      enhanceCanvasPixels(off);
+      return off.toDataURL('image/jpeg', 0.94);
+    }
+
+    // ----- DRAW PREVIEW CANVAS WITH BOUNDING BOXES -----
+    function drawSourcePreview(drawBoxes = false) {
+      const ctx = previewCanvas.getContext('2d');
+      previewCanvas.width = sourceImage.naturalWidth;
+      previewCanvas.height = sourceImage.naturalHeight;
+      ctx.drawImage(sourceImage, 0, 0);
+
+      if (!drawBoxes || (portraits.length === 0 && excludedDetections.length === 0)) return;
+
+      const scale = Math.max(1, sourceImage.naturalWidth / 900);
+
+      // Draw excluded (<75%) detections with dashed muted outline
+      excludedDetections.forEach(det => {
+        const b = det.boundingBox;
+        const conf = Math.round(Math.min(1, Math.max(0, det.categories[0]?.score || 0)) * 100);
+        ctx.save();
+        ctx.setLineDash([6 * scale, 4 * scale]);
+        ctx.strokeStyle = 'rgba(225, 29, 72, 0.75)';
+        ctx.lineWidth = 2 * scale;
+        ctx.strokeRect(b.originX, b.originY, b.width, b.height);
+        ctx.restore();
+
+        const fontSize = Math.round(11 * scale);
+        ctx.font = `600 ${fontSize}px "JetBrains Mono", monospace`;
+        const label = `EXCLUDED ${conf}%`;
+        const textW = ctx.measureText(label).width;
+        const padX = 5 * scale;
+        const boxH = fontSize + 6 * scale;
+        const ly = Math.max(0, b.originY - boxH - 2 * scale);
+        ctx.fillStyle = 'rgba(136, 19, 55, 0.85)';
+        ctx.fillRect(b.originX, ly, textW + padX * 2, boxH);
+        ctx.fillStyle = '#FFE4E6';
+        ctx.fillText(label, b.originX + padX, ly + fontSize + 1 * scale);
+      });
+
+      // Draw accepted (>=75%) detections
+      portraits.forEach(p => {
+        const b = p.bbox;
+        // Detection rectangle
+        ctx.strokeStyle = p.crop.flagged ? '#F59E0B' : '#00E676';
+        ctx.lineWidth = 3 * scale;
+        ctx.strokeRect(b.originX, b.originY, b.width, b.height);
+
+        // Label badge
+        const fontSize = Math.round(13 * scale);
+        ctx.font = `600 ${fontSize}px "JetBrains Mono", monospace`;
+        const label = `${p.id} ${(p.confidence * 100).toFixed(0)}%`;
+        const textW = ctx.measureText(label).width;
+        const padX = 6 * scale;
+        const boxH = fontSize + 8 * scale;
+        const ly = Math.max(0, b.originY - boxH - 2 * scale);
+
+        ctx.fillStyle = p.crop.flagged ? '#B45309' : '#0F172A';
+        ctx.fillRect(b.originX, ly, textW + padX * 2, boxH);
+        ctx.fillStyle = p.crop.flagged ? '#FEF3C7' : '#00E676';
+        ctx.fillText(label, b.originX + padX, ly + fontSize + 2 * scale);
+      });
+    }
+
+    // ----- PROCESS UPLOADED FILE -----
+    async function handleFile(file) {
+      if (!file) return;
+      if (!ALLOWED_TYPES.includes(file.type)) {
+        showToast('Unsupported format. Please upload JPG, JPEG, PNG, or WEBP.', 'error');
+        return;
+      }
+      if (file.size > MAX_FILE_SIZE) {
+        showToast('File too large. Maximum supported size is 25 MB.', 'error');
+        return;
+      }
+      if (!engineReady) {
+        showToast('AI engine is not ready yet. Wait for ENGINE READY or click RETRY.', 'warning');
+        return;
+      }
+
+      sourceFileName = file.name.replace(/\.[^/.]+$/, '');
+      const reader = new FileReader();
+      reader.onload = async (e) => {
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.onload = async () => {
+          if (!img.naturalWidth || !img.naturalHeight) {
+            showToast('Image decoded with zero dimensions. Please try another file.', 'error');
+            return;
+          }
+          sourceImage = img;
+          await runPipeline(file);
+        };
+        img.onerror = () => showToast('Could not decode the selected image file.', 'error');
+        img.src = e.target.result;
+      };
+      reader.onerror = () => showToast('FileReader failed to read the selected file.', 'error');
+      reader.readAsDataURL(file);
+    }
+
+    async function runPipeline(file) {
+      heroSection.classList.add('hidden');
+      uploadCard.classList.add('hidden');
+      workspaceSection.classList.remove('hidden');
+      pipelineCard.classList.remove('hidden');
+      galleryContainer.classList.add('hidden');
+      noFacesBanner.classList.add('hidden');
+
+      setStatus('PROCESSING', 'bg-cyan-500', false);
+      document.getElementById('sourceMeta').textContent = `${sourceImage.naturalWidth} × ${sourceImage.naturalHeight} px • ${(file.size / 1024 / 1024).toFixed(2)} MB`;
+      document.getElementById('statResolution').textContent = `${sourceImage.naturalWidth}×${sourceImage.naturalHeight}`;
+
+      try {
+        // Stage 1: Image Uploaded
+        renderStageSteps(0);
+        drawSourcePreview(false);
+        scanLineOverlay.classList.remove('hidden');
+        await sleep(160);
+
+        // Stage 2: Image Analysis
+        renderStageSteps(1);
+        await sleep(160);
+
+        // Stage 3: Face Detection (Multi-Scale + Overlapping Tiled Pass)
+        renderStageSteps(2);
+        const uniqueDetections = await detectFacesMultiScale(sourceImage);
+
+        // Apply 75% minimum confidence filter
+        totalDetectedCount = uniqueDetections.length;
+        const acceptedDetections = [];
+        excludedDetections = [];
+        uniqueDetections.forEach(det => {
+          const score = Math.min(1, Math.max(0, det.categories[0]?.score || 0));
+          if (score >= MIN_CONFIDENCE) {
+            acceptedDetections.push(det);
+          } else {
+            excludedDetections.push(det);
+          }
+        });
+
+        // Stage 4: Head Region Validation
+        renderStageSteps(3);
+        await sleep(160);
+
+        // Stage 5 & 6: Portrait Extraction (only accepted >= 75% detections)
+        renderStageSteps(4);
+        portraits = acceptedDetections.map((det, idx) => {
+          const id = `FACE_${String(idx + 1).padStart(3, '0')}`;
+          const params = { ...DEFAULT_PADDING };
+          const { crop, originalUrl, originalBytes } = generatePortraitDataUrls(det.boundingBox, params);
+
+          // Check if another accepted face center falls inside this crop box
+          const otherFacesInCrop = acceptedDetections.filter((other, oIdx) => {
+            if (oIdx === idx) return false;
+            const cx = other.boundingBox.originX + other.boundingBox.width / 2;
+            const cy = other.boundingBox.originY + other.boundingBox.height / 2;
+            return cx >= crop.x && cx <= crop.x + crop.w && cy >= crop.y && cy <= crop.y + crop.h;
+          }).length;
+
+          if (otherFacesInCrop > 0) {
+            crop.flagged = true;
+            crop.multipleFaces = true;
+          }
+
+          return {
+            id,
+            bbox: det.boundingBox,
+            confidence: Math.min(1, Math.max(0, det.categories[0]?.score || 0)),
+            params,
+            crop,
+            originalUrl,
+            originalBytes,
+            enhancedUrl: null,
+            enhancedWidth: null,
+            enhancedHeight: null,
+            enhancedBytes: null,
+            activeTab: 'original',
+            enhancing: false,
+            selected: true
+          };
+        });
+
+        renderStageSteps(5);
+        await sleep(160);
+
+        // Stage 7: Results Ready
+        scanLineOverlay.classList.add('hidden');
+        renderStageSteps(6);
+        drawSourcePreview(true);
+        updateStatsAndGallery();
+        setStatus('ENGINE READY', 'bg-emerald-500', false);
+
+        if (portraits.length === 0) {
+          noFacesBanner.classList.remove('hidden');
+          showToast(
+            totalDetectedCount > 0
+              ? `Detected ${totalDetectedCount} face(s), all excluded (<75% confidence).`
+              : 'No visible faces were detected in this image.',
+            'warning'
+          );
+        } else {
+          galleryContainer.classList.remove('hidden');
+          showToast(
+            `Total: ${totalDetectedCount} • Accepted: ${portraits.length} (≥75%) • Excluded: ${excludedDetections.length}.`,
+            'success'
+          );
+        }
+      } catch (err) {
+        console.error('Pipeline error:', err);
+        scanLineOverlay.classList.add('hidden');
+        setStatus('ERROR - RETRY', 'bg-rose-500', true);
+        showToast(`Detection error: ${err.message || 'Unknown processing failure.'}`, 'error');
+      }
+    }
+
+    function updateStatsAndGallery() {
+      document.getElementById('statDetected').textContent = totalDetectedCount;
+      document.getElementById('statAccepted').textContent = portraits.length;
+      document.getElementById('statExcluded').textContent = excludedDetections.length;
+      document.getElementById('statExtracted').textContent = portraits.length;
+
+      portraitGrid.innerHTML = portraits.map(p => {
+        const isEnhancedTab = p.activeTab === 'enhanced';
+        const showEnhancedImg = isEnhancedTab && Boolean(p.enhancedUrl);
+        const imgUrl = showEnhancedImg ? p.enhancedUrl : p.originalUrl;
+        const badgeText = showEnhancedImg ? 'AI ENHANCED (LOCAL)' : 'ORIGINAL';
+        return `
+          <div class="glass-card rounded-xl overflow-hidden flex flex-col border ${p.crop.flagged ? 'border-amber-300' : 'border-slate-300'} hover:shadow-md transition-shadow">
+            <div class="relative aspect-[3/4] bg-slate-200 overflow-hidden group">
+              <img src="${imgUrl}" alt="${p.id}" class="w-full h-full object-cover ${isEnhancedTab && !p.enhancedUrl ? 'opacity-40 blur-[1px]' : ''}" />
+              ${isEnhancedTab && !p.enhancedUrl ? `
+                <div class="absolute inset-0 flex flex-col items-center justify-center p-4 text-center bg-slate-900/45 backdrop-blur-[1px]">
+                  <p class="font-mono text-[10px] font-semibold text-white/90 uppercase tracking-wider mb-2">
+                    ${p.enhancing ? 'Enhancing Portrait...' : 'Not Yet Enhanced'}
+                  </p>
+                  <button onclick="enhanceSinglePortrait('${p.id}')" ${p.enhancing ? 'disabled' : ''} class="px-3.5 py-2 rounded-lg text-[11px] font-bold bg-[#00C853] hover:bg-emerald-600 text-slate-950 shadow-md transition-colors disabled:opacity-60">
+                    ${p.enhancing ? 'PROCESSING...' : 'ENHANCE WITH AI'}
+                  </button>
+                </div>
+              ` : ''}
+              <div class="absolute top-2.5 left-2.5 flex items-center gap-1.5">
+                <input type="checkbox" ${p.selected ? 'checked' : ''} onchange="togglePortraitSelect('${p.id}')" class="w-4 h-4 accent-emerald-600 rounded cursor-pointer shadow" />
+                <span class="px-2 py-0.5 rounded bg-slate-900/90 text-[#00E676] font-mono text-[10px] font-bold">${p.id}</span>
+              </div>
+              ${p.crop.flagged ? `<span class="absolute top-2.5 right-2.5 px-2 py-0.5 rounded bg-amber-500 text-white font-mono text-[10px] font-bold shadow">REVIEW</span>` : ''}
+              <span class="absolute bottom-2 right-2 px-2 py-0.5 rounded bg-white/90 text-slate-800 font-mono text-[9px] font-semibold border border-slate-300">${badgeText}</span>
+            </div>
+            <div class="p-3 bg-white/80 flex-1 flex flex-col justify-between gap-2.5">
+              <!-- Per-Card Version Selector Tabs -->
+              <div class="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-slate-200/80 border border-slate-300">
+                <button onclick="setPortraitTab('${p.id}', 'original')" class="py-1 rounded-md font-mono text-[10px] font-bold transition-all ${!isEnhancedTab ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'}">
+                  ORIGINAL
+                </button>
+                <button onclick="setPortraitTab('${p.id}', 'enhanced')" class="py-1 rounded-md font-mono text-[10px] font-bold transition-all ${isEnhancedTab ? 'bg-slate-900 text-[#00E676] shadow-xs' : 'text-slate-600 hover:text-slate-900'}">
+                  AI ENHANCED
+                </button>
+              </div>
+              <div class="flex items-center justify-between font-mono text-[11px] text-slate-600">
+                <span>${showEnhancedImg ? `${p.enhancedWidth} × ${p.enhancedHeight} px` : `${p.crop.w} × ${p.crop.h} px`}</span>
+                <span class="text-emerald-700 font-semibold">${(p.confidence * 100).toFixed(0)}% conf</span>
+              </div>
+              <div class="flex items-center justify-between font-mono text-[10px] text-slate-500">
+                <span>${showEnhancedImg ? `Enhanced • ${formatBytes(p.enhancedBytes)}` : `Original • ${formatBytes(p.originalBytes)}`}</span>
+                ${p.crop.w < 300 ? `<span class="text-amber-600 font-semibold">LOW SRC</span>` : `<span class="text-cyan-700">HD CROP</span>`}
+              </div>
+              <div class="grid grid-cols-3 gap-1.5">
+                <button onclick="openPreviewModal('${p.id}')" class="px-2 py-1.5 rounded-lg text-[11px] font-semibold bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200">Preview</button>
+                <button onclick="openCropModal('${p.id}')" class="px-2 py-1.5 rounded-lg text-[11px] font-semibold bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200">Crop</button>
+                <button onclick="downloadSinglePortrait('${p.id}', '${isEnhancedTab && p.enhancedUrl ? 'enhanced' : 'original'}')" class="px-2 py-1.5 rounded-lg text-[11px] font-semibold bg-emerald-600 hover:bg-emerald-700 text-white">
+                  ${isEnhancedTab && p.enhancedUrl ? 'Save Enh' : 'Save Orig'}
+                </button>
+              </div>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    // ----- ACTIONS -----
+    window.switchTab = function(tab) {
+      ['home', 'how', 'about'].forEach(t => {
+        document.getElementById(`tab-${t}`).classList.toggle('hidden', t !== tab);
+      });
+      document.querySelectorAll('.nav-btn').forEach(btn => {
+        const active = btn.dataset.tab === tab;
+        btn.className = active
+          ? 'nav-btn px-3.5 py-1.5 rounded-md text-xs font-semibold transition-all bg-white text-slate-900 shadow-sm'
+          : 'nav-btn px-3.5 py-1.5 rounded-md text-xs font-semibold transition-all text-slate-600 hover:text-slate-900';
+      });
+    };
+
+    window.triggerUploadAnother = () => fileInput.click();
+
+    window.resetWorkspace = () => {
+      sourceImage = null;
+      portraits = [];
+      excludedDetections = [];
+      totalDetectedCount = 0;
+      fileInput.value = '';
+      heroSection.classList.remove('hidden');
+      uploadCard.classList.remove('hidden');
+      pipelineCard.classList.add('hidden');
+      workspaceSection.classList.add('hidden');
+      showToast('Workspace cleared. All image data removed from memory.', 'info');
+    };
+
+    window.setPortraitTab = (id, tab) => {
+      const p = portraits.find(x => x.id === id);
+      if (!p) return;
+      p.activeTab = tab;
+      updateStatsAndGallery();
+    };
+
+    window.togglePortraitSelect = (id) => {
+      const p = portraits.find(x => x.id === id);
+      if (!p) return;
+      p.selected = !p.selected;
+      const allSelected = portraits.length > 0 && portraits.every(x => x.selected);
+      const btn = document.getElementById('selectAllBtn');
+      if (btn) btn.textContent = allSelected ? 'Deselect All' : 'Select All';
+    };
+
+    window.toggleSelectAll = () => {
+      if (!portraits.length) return;
+      const allSelected = portraits.every(x => x.selected);
+      const nextState = !allSelected;
+      portraits.forEach(p => { p.selected = nextState; });
+      const btn = document.getElementById('selectAllBtn');
+      if (btn) btn.textContent = nextState ? 'Deselect All' : 'Select All';
+      updateStatsAndGallery();
+    };
+
+    window.enhanceSinglePortrait = async (id) => {
+      const p = portraits.find(x => x.id === id);
+      if (!p || !sourceImage) return;
+      if (!onnxSession) {
+        p.enhancing = true;
+        updateStatsAndGallery();
+        const ok = await initOnnxEngine(false);
+        if (!ok || !onnxSession) {
+          p.enhancing = false;
+          updateStatsAndGallery();
+          return;
+        }
+      }
+      p.enhancing = true;
+      updateStatsAndGallery();
+      await sleep(60);
+      try {
+        const res = await runOnnxSuperResolution(p);
+        p.enhancedUrl = res.dataUrl;
+        p.enhancedWidth = res.width;
+        p.enhancedHeight = res.height;
+        p.enhancedBytes = res.bytes;
+        p.activeTab = 'enhanced';
+        showToast(`${p.id} enhanced via ONNX (${onnxProvider.toUpperCase()}) → ${res.width}×${res.height} px.`, 'success');
+      } catch (err) {
+        console.error('ONNX Enhancement failed:', err);
+        showToast(`ONNX enhancement failed for ${p.id}. Original preserved.`, 'error');
+      } finally {
+        p.enhancing = false;
+        updateStatsAndGallery();
+      }
+    };
+
+    window.setGlobalMode = (mode) => {
+      globalMode = mode;
+      document.getElementById('modeOriginalBtn').className = mode === 'original'
+        ? 'px-3 py-1 rounded-md text-xs font-semibold bg-white text-slate-900 shadow-xs transition-all'
+        : 'px-3 py-1 rounded-md text-xs font-semibold text-slate-600 hover:text-slate-900 transition-all';
+      document.getElementById('modeEnhancedBtn').className = mode === 'enhanced'
+        ? 'px-3 py-1 rounded-md text-xs font-semibold bg-white text-slate-900 shadow-xs transition-all'
+        : 'px-3 py-1 rounded-md text-xs font-semibold text-slate-600 hover:text-slate-900 transition-all';
+      portraits.forEach(p => { p.activeTab = mode; });
+      updateStatsAndGallery();
+    };
+
+    window.regenerateAllPortraits = () => {
+      if (!sourceImage) return;
+      portraits.forEach(p => {
+        const res = generatePortraitDataUrls(p.bbox, p.params);
+        p.crop = res.crop;
+        p.originalUrl = res.originalUrl;
+        p.originalBytes = res.originalBytes;
+        if (p.enhancedUrl) {
+          const enh = enhancePortraitDataUrl(p, 2);
+          p.enhancedUrl = enh.dataUrl;
+          p.enhancedWidth = enh.width;
+          p.enhancedHeight = enh.height;
+          p.enhancedBytes = enh.bytes;
+        }
+      });
+      drawSourcePreview(true);
+      updateStatsAndGallery();
+      showToast('All portraits regenerated at full source resolution.', 'success');
+    };
+
+    window.downloadSinglePortrait = (id, version = 'original') => {
+      const p = portraits.find(x => x.id === id);
+      if (!p) return;
+      const mime = document.getElementById('exportFormatSelect')?.value || 'image/jpeg';
+      const ext = getExtFromMime(mime);
+      const useEnhanced = version === 'enhanced' && Boolean(p.enhancedUrl);
+      const a = document.createElement('a');
+      a.href = useEnhanced ? p.enhancedUrl : p.originalUrl;
+      a.download = useEnhanced ? `${p.id}_ENHANCED.${ext}` : `${p.id}_ORIGINAL.${ext}`;
+      a.click();
+      showToast(`Downloaded ${a.download}`, 'success');
+    };
+
+    // ----- ZIP DOWNLOADS -----
+    async function generateZipForList(list) {
+      if (!list.length) {
+        showToast('No portraits selected for download.', 'warning');
+        return;
+      }
+      const exportMode = document.getElementById('zipExportMode').value;
+      const wrap = document.getElementById('zipProgressWrap');
+      const bar = document.getElementById('zipProgressBar');
+      const text = document.getElementById('zipProgressText');
+      wrap.classList.remove('hidden');
+      bar.style.width = '5%';
+      text.textContent = 'Preparing ZIP archive...';
+
+      try {
+        const zip = new JSZip();
+        const dataUrlToBase64 = (url) => url.split(',')[1];
+        const mime = document.getElementById('exportFormatSelect')?.value || 'image/jpeg';
+        const ext = getExtFromMime(mime);
+        let addedCount = 0;
+
+        list.forEach(p => {
+          if (exportMode === 'originals') {
+            zip.folder('ORIGINAL').file(`${p.id}_ORIGINAL.${ext}`, dataUrlToBase64(p.originalUrl), { base64: true });
+            addedCount++;
+          } else if (exportMode === 'enhanced') {
+            if (p.enhancedUrl) {
+              zip.folder('ENHANCED').file(`${p.id}_ENHANCED.${ext}`, dataUrlToBase64(p.enhancedUrl), { base64: true });
+              addedCount++;
+            }
+          } else if (exportMode === 'both') {
+            zip.folder('ORIGINAL').file(`${p.id}_ORIGINAL.${ext}`, dataUrlToBase64(p.originalUrl), { base64: true });
+            addedCount++;
+            if (p.enhancedUrl) {
+              zip.folder('ENHANCED').file(`${p.id}_ENHANCED.${ext}`, dataUrlToBase64(p.enhancedUrl), { base64: true });
+              addedCount++;
+            }
+          }
+        });
+
+        if (addedCount === 0) {
+          showToast('No enhanced portraits generated yet. Click "ENHANCE WITH AI" first.', 'warning');
+          wrap.classList.add('hidden');
+          return;
+        }
+
+        const blob = await zip.generateAsync({ type: 'blob' }, (meta) => {
+          const pct = Math.round(meta.percent);
+          bar.style.width = `${pct}%`;
+          text.textContent = `Compressing ZIP... ${pct}%`;
+        });
+
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'VISION_X_PORTRAITS.zip';
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+        showToast(`Downloaded VISION_X_PORTRAITS.zip (${addedCount} file${addedCount > 1 ? 's' : ''})`, 'success');
+      } catch (err) {
+        console.error(err);
+        showToast('ZIP generation failed.', 'error');
+      } finally {
+        setTimeout(() => wrap.classList.add('hidden'), 1200);
+      }
+    }
+
+    window.downloadAllZip = () => generateZipForList(portraits);
+    window.downloadSelectedZip = () => generateZipForList(portraits.filter(p => p.selected));
+
+    // ----- PREVIEW MODAL -----
+    window.openPreviewModal = (id) => {
+      const p = portraits.find(x => x.id === id);
+      if (!p) return;
+      document.getElementById('previewModalTitle').textContent = p.id;
+      document.getElementById('previewModalSubtitle').textContent = `${p.crop.w} × ${p.crop.h} px • ${globalMode.toUpperCase()}`;
+      document.getElementById('previewModalImg').src = globalMode === 'enhanced' ? p.enhancedUrl : p.originalUrl;
+      document.getElementById('previewModalDownload').onclick = () => downloadSinglePortrait(p.id);
+      document.getElementById('previewModal').classList.remove('hidden');
+    };
+    window.closePreviewModal = () => document.getElementById('previewModal').classList.add('hidden');
+
+    // ----- CROP ADJUSTMENT MODAL -----
+    function drawLiveCropPreview() {
+      const p = portraits.find(x => x.id === editingPortraitId);
+      if (!p) return;
+      const params = {
+        padTop: parseFloat(document.getElementById('sliderPadTop').value),
+        padBottom: parseFloat(document.getElementById('sliderPadBottom').value),
+        padSide: parseFloat(document.getElementById('sliderPadSide').value),
+        offsetX: parseInt(document.getElementById('sliderOffsetX').value, 10),
+        offsetY: parseInt(document.getElementById('sliderOffsetY').value, 10)
+      };
+      document.getElementById('valPadTop').textContent = `${params.padTop.toFixed(2)}×`;
+      document.getElementById('valPadBottom').textContent = `${params.padBottom.toFixed(2)}×`;
+      document.getElementById('valPadSide').textContent = `${params.padSide.toFixed(2)}×`;
+      document.getElementById('valOffsetX').textContent = `${params.offsetX}px`;
+      document.getElementById('valOffsetY').textContent = `${params.offsetY}px`;
+
+      const crop = computeCropBox(p.bbox, params, sourceImage.naturalWidth, sourceImage.naturalHeight);
+      const canvas = document.getElementById('cropLivePreview');
+      canvas.width = crop.w;
+      canvas.height = crop.h;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(sourceImage, crop.x, crop.y, crop.w, crop.h, 0, 0, crop.w, crop.h);
+    }
+
+    window.openCropModal = (id) => {
+      const p = portraits.find(x => x.id === id);
+      if (!p) return;
+      editingPortraitId = id;
+      document.getElementById('cropModalTitle').textContent = `Adjust Crop — ${p.id}`;
+      document.getElementById('sliderPadTop').value = p.params.padTop;
+      document.getElementById('sliderPadBottom').value = p.params.padBottom;
+      document.getElementById('sliderPadSide').value = p.params.padSide;
+      document.getElementById('sliderOffsetX').value = p.params.offsetX;
+      document.getElementById('sliderOffsetY').value = p.params.offsetY;
+      drawLiveCropPreview();
+      document.getElementById('cropModal').classList.remove('hidden');
+    };
+
+    window.resetCropSliders = () => {
+      document.getElementById('sliderPadTop').value = DEFAULT_PADDING.padTop;
+      document.getElementById('sliderPadBottom').value = DEFAULT_PADDING.padBottom;
+      document.getElementById('sliderPadSide').value = DEFAULT_PADDING.padSide;
+      document.getElementById('sliderOffsetX').value = DEFAULT_PADDING.offsetX;
+      document.getElementById('sliderOffsetY').value = DEFAULT_PADDING.offsetY;
+      drawLiveCropPreview();
+    };
+
+    window.applyCropAdjustment = () => {
+      const p = portraits.find(x => x.id === editingPortraitId);
+      if (!p) return;
+      p.params = {
+        padTop: parseFloat(document.getElementById('sliderPadTop').value),
+        padBottom: parseFloat(document.getElementById('sliderPadBottom').value),
+        padSide: parseFloat(document.getElementById('sliderPadSide').value),
+        offsetX: parseInt(document.getElementById('sliderOffsetX').value, 10),
+        offsetY: parseInt(document.getElementById('sliderOffsetY').value, 10)
+      };
+      const res = generatePortraitDataUrls(p.bbox, p.params);
+      p.crop = res.crop;
+      p.originalUrl = res.originalUrl;
+      p.originalBytes = res.originalBytes;
+      if (p.enhancedUrl) {
+        const enh = enhancePortraitDataUrl(p, 2);
+        p.enhancedUrl = enh.dataUrl;
+        p.enhancedWidth = enh.width;
+        p.enhancedHeight = enh.height;
+        p.enhancedBytes = enh.bytes;
+      }
+      updateStatsAndGallery();
+      closeCropModal();
+      showToast(`Crop updated for ${p.id}.`, 'success');
+    };
+
+    window.closeCropModal = () => {
+      document.getElementById('cropModal').classList.add('hidden');
+      editingPortraitId = null;
+    };
+
+    ['sliderPadTop', 'sliderPadBottom', 'sliderPadSide', 'sliderOffsetX', 'sliderOffsetY'].forEach(id => {
+      document.getElementById(id).addEventListener('input', drawLiveCropPreview);
+    });
+
+    // ----- UPLOAD EVENTS -----
+    browseBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      fileInput.click();
+    });
+    dropzone.addEventListener('click', () => fileInput.click());
+    fileInput.addEventListener('change', (e) => handleFile(e.target.files[0]));
+
+    dropzone.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      dropzone.classList.add('drag-active', 'border-emerald-500');
+    });
+    dropzone.addEventListener('dragleave', () => {
+      dropzone.classList.remove('drag-active', 'border-emerald-500');
+    });
+    dropzone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dropzone.classList.remove('drag-active', 'border-emerald-500');
+      handleFile(e.dataTransfer.files[0]);
+    });
+
+    // ----- START -----
+    initFaceDetector();
+    initOnnxEngine(false);
+  </script>
+</body>
+</html>
